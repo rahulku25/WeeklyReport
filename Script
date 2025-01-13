@@ -5,7 +5,7 @@ from io import BytesIO
 import base64
 
 # --- Load the data ---
-file_path = r'C:\Users\rahulku\OneDrive - Radware LTD\Desktop\Code\Weekly30.csv'
+file_path = r'C:\Users\rahulku\OneDrive - Radware LTD\Desktop\Code\Weekly13.csv'
 df = pd.read_csv(file_path)
 
 # --- Data Preprocessing ---
@@ -41,7 +41,8 @@ for category, row in top_attack_data.iterrows():
     google_chart_data.append([category, row['maxAttackRateBps']])
 
 # --- Pie Chart Data for Attack Distribution (Exclude Intrusions) ---
-attack_type_distribution = last_7_days_df[last_7_days_df['category'] != 'Intrusion']['category'].value_counts()
+# Exclude 'Intrusion' events from the distribution
+attack_type_distribution = last_7_days_df[last_7_days_df['category'] != 'Intrusions']['category'].value_counts()
 
 # Prepare the data for the Google Chart (attack distribution by category, excluding Intrusions)
 attack_distribution_data = []
@@ -121,6 +122,7 @@ with open(html_file_path, 'w') as f:
     f.write('var chart = new google.visualization.BarChart(document.getElementById("events_bar_chart"));')
     f.write('chart.draw(data, options);')
     f.write('}')
+
     f.write('</script>')
 
     f.write('<div id="events_bar_chart" style="width: 900px; height: 500px;"></div><br><br>')
@@ -163,7 +165,7 @@ with open(html_file_path, 'w') as f:
     f.write('var chart = new google.visualization.PieChart(document.getElementById("attack_distribution_chart"));')
     f.write('chart.draw(data, options);')
     f.write('}')
-
+    
     # Top 5 Devices by PPS
     f.write('google.charts.setOnLoadCallback(drawDeviceChart);')
     f.write('function drawDeviceChart() {')
