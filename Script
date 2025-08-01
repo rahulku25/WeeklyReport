@@ -1,83 +1,691 @@
 import pandas as pd
+from datetime import datetime, timedelta
 import matplotlib.pyplot as plt
-from dateutil.parser import parse
-from io import BytesIO
-import base64
+import io
 
 # --- Load the data ---
-file_path = r'C:\Users\rahulku\OneDrive - Radware LTD\Desktop\Code\Weekly13.csv'
-df = pd.read_csv(file_path)
+# Correcting the file path to use the uploaded file
+file_path = r'C:\Users\rahulku\OneDrive - Radware LTD\Desktop\Code\Weekly14.csv'
+
+try:
+    df = pd.read_csv(file_path)
+except FileNotFoundError:
+    print(f"Error: The file '{file_path}' was not found. Please ensure the path is correct or upload the file.")
+    exit()
 
 # --- Data Preprocessing ---
-df['Day of the Month'] = df['Day of the Month'].apply(lambda x: parse(str(x)))
-df['Day of the Month'] = df['Day of the Month'].fillna(pd.to_datetime('2024-12-9'))
-df = df[df['category'] != 'Anomalies']  # Exclude anomalies
-latest_date = df['Day of the Month'].max()
-last_7_days_df = df[df['Day of the Month'] >= (latest_date - pd.Timedelta(days=7))]
-last_7_days_df['maxAttackPacketRatePps'] = pd.to_numeric(last_7_days_df['maxAttackPacketRatePps'], errors='coerce')
-last_7_days_df['maxAttackRateBps'] = pd.to_numeric(last_7_days_df['maxAttackRateBps'], errors='coerce')
+df['Day of the Month'] = df['Day of the Month'].astype(str).str.zfill(2)
+df['month'] = df['month'].astype(str).str.zfill(2)
+df['year'] = df['year'].astype(str) # Ensure year is string for concatenation
+df['date_str'] = df['year'] + '-' + df['month'] + '-' + df['Day of the Month']
+df['Event Date'] = pd.to_datetime(df['date_str'], errors='coerce')
 
-# --- Convert maxAttackRateBps to Mbps ---
-last_7_days_df['maxAttackRateMbps'] = last_7_days_df['maxAttackRateBps'] / 1_000_000
-last_7_days_df['maxAttackRateMbps'] = last_7_days_df['maxAttackRateMbps'].round(2)  # Optional: Round to 2 decimal places
+df = df.dropna(subset=['Event Date'])
 
-# --- Create Table: Number of Events per Day ---
-events_per_day = last_7_days_df.groupby('Day of the Month').size().reset_index(name='Number of Events')
-events_per_day = events_per_day.sort_values(by='Day of the Month', ascending=False).head(7)
+df['packetCount'] = pd.to_numeric(df['packetCount'], errors='coerce')
+df['packetBandwidth'] = pd.to_numeric(df['packetBandwidth'], errors='coerce')
+df['maxAttackPacketRatePps'] = pd.to_numeric(df['maxAttackPacketRatePps'], errors='coerce')
+df['maxAttackRateBps'] = pd.to_numeric(df['maxAttackRateBps'], errors='coerce')
 
-# --- Table 1: Top 10 by Max Attack PacketRate(Pps) ---
-top_10_packet_rate_df = last_7_days_df.sort_values(by='maxAttackPacketRatePps', ascending=False).head(10)
+df['packetBandwidthMbps'] = df['packetBandwidth'] / 1000000
+df['maxAttackRateMbps'] = df['maxAttackRateBps'] / 1000000
 
-# --- Table 2: Top 10 by Max Attack Rate(Mbps) ---
-top_10_attack_rate_df = last_7_days_df.sort_values(by='maxAttackRateMbps', ascending=False).head(10)
+# --- Attack Name Replacement ---
+attack_name_replacements = {
+    'BO-Apache-HTTPD-log-Cookie': 'BO-Apache-HTTPD-log-Cookie(Intrusions)',
+    'CPS - API3T-TCP-DST-CL': 'CPS - API3T-TCP-DST-CL(DOSShield)',
+    'CPS - HYPERW-TCP-DST-CL': 'CPS - HYPERW-TCP-DST-CL(DOSShield)',
+    'CPS - ORIGIN-TCP-DST-CL': 'CPS - ORIGIN-TCP-DST-CL(DOSShield)',
+    'CPS - XOOM-TCP-DST-CL': 'CPS - XOOM-TCP-DST-CL(DOSShield)',
+    'HTTP-IOT-BOTNET-SATORI-LIKED': 'HTTP-IOT-BOTNET-SATORI-LIKED(Intrusions)',
+    'HTTP-MISC-AnonGhost-DOS-4': 'HTTP-MISC-AnonGhost-DOS-4(Intrusions)',
+    'HTTPS Flood Protection': 'HTTPS Flood Protection', # No change, but included for completeness
+    'Memcached-Server-Reflect': 'Memcached-Server-Reflect(Intrusions)',
+    'SERVER-EXT-FILTER': 'SERVER-EXT-FILTER(TrafficFilters)',
+    'SERVER-HYPERW-FILTER': 'SERVER-HYPERW-FILTER(TrafficFilters)',
+    'SYN Flood PP_BML_HTTPS': 'SYN Flood PP_BML_HTTPS(SynFlood)',
+    'UNUSED-SUBNETS-BLOCK': 'UNUSED-SUBNETS-BLOCK(TrafficFilters)',
+    'network flood IPv4 TCP-SYN': 'network flood IPv4 TCP-SYN(BehavioralDOS)',
+    # New replacements
+    'CPS - TCP_Xoom_SRC': 'CPS -TCP_Xoom_SRC(DoS Shield)',
+    'CPS - UDP_Xoom_SRC': 'CPS -UDP_Xoom_SRC(DoS Shield)'
+}
+df['Attack Name'] = df['Attack Name'].replace(attack_name_replacements)
 
-# --- Pie Chart Data for Google Charts ---
-top_attack_data = last_7_days_df.groupby('category').agg({'maxAttackRateBps': 'sum'})
-top_attack_data = top_attack_data.sort_values(by='maxAttackRateBps', ascending=False).head(5)
+# --- Device Name Replacement ---
+# UPDATED MAPPINGS with city names
+device_name_replacements = {
+    '10.191.218.27': 'dfw1ddos03 (Dallas)',
+    '10.191.218.28': 'dfw1ddos04 (Dallas)',
+    '10.159.196.111': 'fra1ddos03 (Frankfurt)',
+    '10.159.196.112': 'fra1ddos04 (Frankfurt)',
+    '10.159.212.19': 'gru1ddos01 (Sao Paulo)',
+    '10.159.212.20': 'gru1ddos02 (Sao Paulo)',
+    '10.159.220.31': 'hnd1ddos03 (Tokyo)',
+    '10.159.220.32': 'hnd1ddos04 (Tokyo)',
+    '10.191.226.106': 'iad1ddos03 (Washington)',
+    '10.191.226.107': 'iad1ddos04 (Washington)',
+    '10.191.210.31': 'lax1ddos03 (Los Angeles)',
+    '10.191.210.32': 'lax1ddos04 (Los Angeles)',
+    '10.159.200.31': 'lhr1ddos03 (London)',
+    '10.159.200.32': 'lhr1ddos04 (London)',
+    '10.191.203.31': 'ord10ddos03 (Chicago)',
+    '10.191.203.32': 'ord10ddos04 (Chicago)',
+    '10.0.40.61': 'phx1ddos03 (Phoenix)',
+    '10.0.40.62': 'phx1ddos04 (Phoenix)',
+    '10.159.241.31': 'sin1ddos03 (Singapore)',
+    '10.159.241.32': 'sin1ddos04 (Singapore)',
+    '10.191.194.111': 'sjc1ddos05 (San Jose)',
+    '10.191.194.112': 'sjc1ddos06 (San Jose)',
+    '10.159.216.31': 'syd1ddos03 (Sydney)',
+    '10.159.216.32': 'syd1ddos04 (Sydney)'
+}
+df['Device Name'] = df['Device Name'].replace(device_name_replacements)
 
-# Prepare the data for the Google Chart (top 5 categories by maxAttackRateBps)
-google_chart_data = []
-for category, row in top_attack_data.iterrows():
-    google_chart_data.append([category, row['maxAttackRateBps']])
+latest_date_in_data = df['Event Date'].max().date()
+start_date = latest_date_in_data - timedelta(days=15)
+last_15_days_df = df[df['Event Date'].dt.date >= start_date].copy()
 
-# --- Pie Chart Data for Attack Distribution (Exclude Intrusions) ---
-# Exclude 'Intrusion' events from the distribution
-attack_type_distribution = last_7_days_df[last_7_days_df['category'] != 'Intrusions']['category'].value_counts()
+attacks_last_15_days_df = last_15_days_df[last_15_days_df['category'] != 'Anomalies'].copy()
 
-# Prepare the data for the Google Chart (attack distribution by category, excluding Intrusions)
+# --- DIAGNOSTIC: Check unique policies in the filtered attack data ---
+print("\n--- Diagnostic: Unique Policy Names in attacks_last_15_days_df ---")
+unique_policies_in_attacks_df = attacks_last_15_days_df['Policy Name'].unique()
+print(unique_policies_in_attacks_df)
+print(f"Number of unique policies: {len(unique_policies_in_attacks_df)}")
+
+# --- DIAGNOSTIC: Check if specific policies exist in the filtered attack data ---
+policies_to_check = ['DOS-PP-Cloudflare', 'DOS-PP-Chargehound', 'DOS-PP-BML-DNS']
+print("\n--- Diagnostic: Checking for specific policies in attacks_last_15_days_df ---")
+for policy in policies_to_check:
+    if policy in unique_policies_in_attacks_df:
+        print(f"Policy '{policy}' EXISTS in attacks_last_15_days_df.")
+        count = attacks_last_15_days_df[attacks_last_15_days_df['Policy Name'] == policy].shape[0]
+        print(f"  - Count of events for '{policy}': {count}")
+    else:
+        print(f"Policy '{policy}' DOES NOT EXIST in attacks_last_15_days_df.")
+
+
+# --- Calculate Policy Name vs. Category of Attack pivot table ---
+policy_attack_category_pivot = attacks_last_15_days_df.groupby(['Policy Name', 'category']).size().unstack(fill_value=0)
+
+# --- Calculate Total Events per Policy for the Last 15 Days (Attacks Only) ---
+policy_wise_events = attacks_last_15_days_df.groupby('Policy Name').size().reset_index(name='Total Events')
+policy_wise_events = policy_wise_events.sort_values(by='Total Events', ascending=False)
+policy_events_table = policy_wise_events.head(10)
+
+# --- Calculate Number of Events per Day for the Last 15 Days (Attacks Only) ---
+events_per_day = attacks_last_15_days_df.groupby(attacks_last_15_days_df['Event Date'].dt.date).size().reset_index(name='Number of Events')
+events_per_day.columns = ['Day of the Month', 'Number of Events']
+events_per_day = events_per_day.sort_values(by='Day of the Month', ascending=True)
+
+# --- Calculate Packet Count per Day for the Last 15 Days (Attacks Only) ---
+packet_count_per_day = attacks_last_15_days_df.groupby(attacks_last_15_days_df['Event Date'].dt.date)['packetCount'].sum().reset_index(name='Total Packet Count')
+packet_count_per_day.columns = ['Day of the Month', 'Total Packet Count']
+packet_count_per_day = packet_count_per_day.sort_values(by='Day of the Month', ascending=True)
+packet_count_data = []
+for row in packet_count_per_day.itertuples():
+    packet_count_data.append([row[1].strftime("%Y-%m-%d"), row[2]])
+
+# --- Calculate Packet Bandwidth (Mbps) per Day for the Last 15 Days (Attacks Only) ---
+packet_bandwidth_per_day = attacks_last_15_days_df.groupby(attacks_last_15_days_df['Event Date'].dt.date)['packetBandwidthMbps'].sum().reset_index(name='Total Packet Bandwidth (Mbps)')
+packet_bandwidth_per_day.columns = ['Day of the Month', 'Total Packet Bandwidth (Mbps)']
+packet_bandwidth_per_day = packet_bandwidth_per_day.sort_values(by='Day of the Month', ascending=True)
+packet_bandwidth_data = []
+for row in packet_bandwidth_per_day.itertuples():
+    packet_bandwidth_data.append([row[1].strftime("%Y-%m-%d"), row[2]])
+
+# --- Pie Chart Data for Attack Distribution (Exclude Intrusions) - Last 15 Days (Attacks Only) ---
+attack_type_distribution = attacks_last_15_days_df[attacks_last_15_days_df['category'] != 'Intrusions']['category'].value_counts()
 attack_distribution_data = []
 for category, count in attack_type_distribution.items():
     attack_distribution_data.append([category, count])
 
-# --- Pie Chart Data for Top Devices ---
-device_bandwidth = last_7_days_df.groupby('Device Name').agg({'maxAttackPacketRatePps': 'sum'})
+# --- Pie Chart Data for Top Devices - Last 15 Days (Attacks Only) ---
+device_bandwidth = attacks_last_15_days_df.groupby('Device Name').agg({'maxAttackPacketRatePps': 'sum'})
 device_bandwidth = device_bandwidth.sort_values(by='maxAttackPacketRatePps', ascending=False).head(5)
-
-# Prepare the data for the Google Chart (top devices by maxAttackPacketRatePps)
 device_bandwidth_data = []
 for device, row in device_bandwidth.iterrows():
     device_bandwidth_data.append([device, row['maxAttackPacketRatePps']])
 
+# --- Tables for Specific Policies with Event Counts (Attacks Only) ---
+def create_policy_attack_table(df, policies, table_title):
+    # Filter the DataFrame for the specified policies
+    policy_df = df[df['Policy Name'].isin(policies)].copy()
+    
+    # If there's no data for the policies in the given timeframe, we still want to show them with 0s
+    # Create a DataFrame with all target policies and initial zero values
+    all_policies_df = pd.DataFrame({'Policy Name': policies})
+    
+    # Group the actual policy data
+    policy_attack_counts = policy_df.groupby('Policy Name').agg(
+        **{'Total Events': ('Policy Name', 'size'),
+           'Cumulative Packet Count': ('packetCount', 'sum'),
+           'Cumulative Bandwidth (Mbps)': ('packetBandwidthMbps', 'sum')}
+    ).reset_index()
+
+    # Merge the full list of policies with the calculated counts
+    # This ensures policies with zero events still appear
+    policy_attack_counts = pd.merge(all_policies_df, policy_attack_counts, on='Policy Name', how='left').fillna(0)
+
+    policy_attack_counts['Cumulative Bandwidth (Mbps)'] = policy_attack_counts['Cumulative Bandwidth (Mbps)'].round(2)
+    policy_attack_counts = policy_attack_counts.sort_values(by='Policy Name', ascending=True) # Sort by name for consistency
+    return policy_attack_counts, table_title
+
+critical_applications = ['DOS-PP-API', 'DOS-PP-API3T', 'DOS-PP-EXT', 'Xoom-DDoS', 'DOS-PP-HYPERWALLET', 'DOS-PP-BML', 'PP-DoS-ALL']
+non_critical_applications = ['DOS-PP-THOUSAND', 'DOS-PP-UNUSED-SUBNETS', 'PP-Monitor-ALL-NOT-DROP']
+
+# Explicitly add the new policies to report_only_applications
+report_only_applications = [
+    'PP-Fastly-SRC', 'Tenable-RO-SRC', 'DOS-PP-origin-cloudmonitor',
+    'DOS-PP-Cloudflare', 'DOS-PP-Chargehound', 'DOS-PP-BML-DNS', 'DOS-PP-MobileSVCS' # Added these policies here
+]
+
+critical_app_table, critical_app_title = create_policy_attack_table(attacks_last_15_days_df, critical_applications, "Critical Policies Events") # Renamed title
+combined_report_non_critical_applications = list(set(report_only_applications + non_critical_applications)) # Use set to avoid duplicates
+
+# Sort for consistent display
+combined_report_non_critical_applications.sort()
+
+report_only_app_table, report_only_app_title = create_policy_attack_table(
+    attacks_last_15_days_df,
+    combined_report_non_critical_applications,
+    "Report Only and Non-Critical Policies Events" # Renamed title
+)
+
+# --- DIAGNOSTIC: Print the generated report_only_app_table before HTML conversion ---
+print(f"\n--- Diagnostic: Content of '{report_only_app_title}' table ---")
+print(report_only_app_table)
+
+
+# Analysis for latest date high volume/packets and capture for HTML (Attacks Only)
+date_of_interest = latest_date_in_data
+day_data = attacks_last_15_days_df[attacks_last_15_days_df['Event Date'].dt.date == date_of_interest]
+
+summary_html_content = ""
+if not day_data.empty:
+    summary_html_content += f"<h2>Bi-Weekly Attack Report {date_of_interest}</h2>"
+    summary_html_content += f"<p>Details for {date_of_interest}:</p>"
+    top_policy = day_data.groupby('Policy Name').agg(
+        Total_Packet_Count=('packetCount', 'sum'),
+        Total_Packet_Bandwidth_Mbps=('packetBandwidthMbps', 'sum')
+    ).sort_values(by='Total_Packet_Count', ascending=False).iloc[0]
+    summary_html_content += (f"<p>    Top Policy: <b>{top_policy.name}</b> "
+                            f"(Packet Count: {top_policy['Total_Packet_Count']:,.0f}, "
+                            f"Bandwidth: {top_policy['Total_Packet_Bandwidth_Mbps']:,.2f} Mbps)</p>")
+    top_attack = day_data.groupby('Attack Name').agg(
+        Total_Packet_Count=('packetCount', 'sum'),
+        Total_Packet_Bandwidth_Mbps=('packetBandwidthMbps', 'sum')
+    ).sort_values(by='Total_Packet_Count', ascending=False).iloc[0]
+    summary_html_content += (f"<p>    Top Attack Name: <b>{top_attack.name}</b> "
+                            f"(Packet Count: {top_attack['Total_Packet_Count']:,.0f}, "
+                            f"Bandwidth: {top_attack['Total_Packet_Bandwidth_Mbps']:,.2f} Mbps)</p>")
+    top_category = day_data.groupby('category').agg(
+        Total_Packet_Count=('packetCount', 'sum'),
+        Total_Packet_Bandwidth_Mbps=('packetBandwidthMbps', 'sum')
+    ).sort_values(by='Total_Packet_Count', ascending=False).iloc[0]
+    summary_html_content += (f"<p>    Top Category: <b>{top_category.name}</b> "
+                            f"(Packet Count: {top_category['Total_Packet_Count']:,.0f}, "
+                            f"Bandwidth: {top_category['Total_Packet_Bandwidth_Mbps']:,.2f} Mbps)</p>")
+    top_device = day_data.groupby('Device Name').agg(
+        Total_Packet_Count=('packetCount', 'sum'),
+        Total_Packet_Bandwidth_Mbps=('packetBandwidthMbps', 'sum')
+    ).sort_values(by='Total_Packet_Count', ascending=False).iloc[0]
+    summary_html_content += (f"<p>    Top Device: <b>{top_device.name}</b> "
+                            f"(Packet Count: {top_device['Total_Packet_Count']:,.0f}, "
+                            f"Bandwidth: {top_device['Total_Packet_Bandwidth_Mbps']:,.2f} Mbps)</p>")
+    summary_html_content += ("<p><b>Overall Summary:</b> The high volume on "
+                            f"{date_of_interest} was predominantly caused by a "
+                            f"<b>{top_attack.name}</b> attack, categorized under <b>{top_category.name}</b>, "
+                            f"primarily affecting the <b>{top_policy.name}</b> policy and significantly "
+                            f"involving the device <b>{top_device.name}</b>.</p>")
+else:
+    summary_html_content += f"<h2>Analysis for High Volume/Packets on {date_of_interest}</h2>"
+    summary_html_content += f"<p>No attack data found for {date_of_interest}.</p>"
+
+# Top Source IP Details for HTML (Attacks Only)
+top_source_ips = attacks_last_15_days_df.groupby('Source IP').agg(
+    Total_Packet_Count=('packetCount', 'sum'),
+    Total_Bandwidth_Mbps=('packetBandwidthMbps', 'sum'),
+    Total_Attack_Packet_Rate_Pps=('maxAttackPacketRatePps', 'sum'),
+    Total_Attack_Rate_Mbps=('maxAttackRateMbps', 'sum'),
+    Number_of_Events=('Source IP', 'size')
+).reset_index()
+
+top_source_ips = top_source_ips.sort_values(by='Total_Packet_Count', ascending=False).drop_duplicates(subset=['Source IP'])
+top_10_source_ips_df = top_source_ips.head(10).copy()
+
+top_10_source_ips_df['Total_Packet_Count'] = top_10_source_ips_df['Total_Packet_Count'].apply(lambda x: f"{x:,.0f}")
+top_10_source_ips_df['Total_Bandwidth_Mbps'] = top_10_source_ips_df['Total_Bandwidth_Mbps'].apply(lambda x: f"{x:,.2f}")
+top_10_source_ips_df['Total_Attack_Packet_Rate_Pps'] = top_10_source_ips_df['Total_Attack_Packet_Rate_Pps'].apply(lambda x: f"{x:,.0f}")
+top_10_source_ips_df['Total_Attack_Rate_Mbps'] = top_10_source_ips_df['Total_Attack_Rate_Mbps'].apply(lambda x: f"{x:,.2f}")
+top_10_source_ips_df['Number_of_Events'] = top_10_source_ips_df['Number_of_Events'].apply(lambda x: f"{x:,.0f}")
+
+desired_column_order = [
+    'Source IP',
+    'Total_Packet_Count',
+    'Total_Attack_Packet_Rate_Pps',
+    'Total_Bandwidth_Mbps',
+    'Total_Attack_Rate_Mbps',
+    'Number_of_Events'
+]
+
+top_source_ips_html = "<h2>Top 10 Source IP Details (Attacks Only)</h2>"
+top_source_ips_html += '<div class="table-container">'
+top_source_ips_html += top_10_source_ips_df[desired_column_order].to_html(index=False, border=0, classes="styled-table")
+top_source_ips_html += '</div><br><br>'
+
+# Calculate Attack Distribution per Policy (Attacks Only)
+attack_distribution_per_policy = attacks_last_15_days_df.groupby(['Policy Name', 'Attack Name']).size().reset_index(name='Total Events')
+attack_distribution_pivot = attack_distribution_per_policy.pivot_table(
+    index='Policy Name',
+    columns='Attack Name',
+    values='Total Events',
+    fill_value=0
+)
+attack_distribution_pivot = attack_distribution_pivot.astype(int)
+
+attack_names_to_hide = [
+    'CPS - BML-TCP-Limit', 'CPS - TCP_API3T_SRC', 'CPS - TCP_API_SRC', 'CPS - TCP_SVCS_SRC',
+    'CPS -TCP_Xoom_SRC(DoS Shield)', 'CPS -UDP_Xoom_SRC(DoS Shield)', 'SERVER-BML-FILTER', 'SERVER-DOS-ALL-FILTER', # Updated with new names
+    'SERVER-FASTLY-FILTER', 'PP_TF_TCP_PPS'
+]
+columns_to_drop = [col for col in attack_names_to_hide if col in attack_distribution_pivot.columns]
+attack_distribution_pivot_filtered = attack_distribution_pivot.drop(columns=columns_to_drop, errors='ignore')
+
+# Create the new pivot table: Policy Name and Category of Attack Name (Attacks Only)
+policy_attack_category_pivot_table = last_15_days_df.groupby(['Policy Name', 'category']).size().unstack(fill_value=0)
+
+# Define the two lists of policy names provided by the user (re-defining for clarity and independence)
+policies_group_1_user = ['DOS-PP-API', 'DOS-PP-API3T', 'DOS-PP-EXT', 'Xoom-DDoS', 'DOS-PP-HYPERWALLET', 'DOS-PP-BML', 'PP-DoS-ALL']
+policies_group_2_user = [
+    'DOS-PP-THOUSAND', 'DOS-PP-UNUSED-SUBNETS', 'PP-Monitor-ALL-NOT-DROP',
+    'PP-Fastly-SRC', 'Tenable-RO-SRC', 'DOS-PP-Cloudflare', 'DOS-PP-Chargehound', 'DOS-PP-BML-DNS', # Ensure these are included here
+    'DOS-PP-origin-cloudmonitor', 'DOS-PP-MobileSVCS'
+]
+
+# Filter the pivot table for each group
+policy_attack_category_pivot_group_1 = policy_attack_category_pivot_table[policy_attack_category_pivot_table.index.isin(policies_group_1_user)]
+policy_attack_category_pivot_group_2 = policy_attack_category_pivot_table[policy_attack_category_pivot_table.index.isin(policies_group_2_user)]
+
+# Generate HTML for Group 1 with NEW TITLE
+policy_attack_category_pivot_html_group_1 = "<h2>Policy Name vs. Category of Attack - Critical Policy</h2>"
+policy_attack_category_pivot_html_group_1 += '<div class="table-container">'
+policy_attack_category_pivot_html_group_1 += policy_attack_category_pivot_group_1.to_html(border=0, classes="styled-table")
+policy_attack_category_pivot_html_group_1 += '</div><br><br>' # CORRECTED LINE: Append to string
+
+# Generate HTML for Group 2 with NEW TITLE
+policy_attack_category_pivot_html_group_2 = "<h2>Policies Name vs. Category of Attack - Report Only Policies</h2>"
+policy_attack_category_pivot_html_group_2 += '<div class="table-container">'
+policy_attack_category_pivot_html_group_2 += policy_attack_category_pivot_group_2.to_html(border=0, classes="styled-table")
+policy_attack_category_pivot_html_group_2 += '</div><br><br>' # CORRECTED LINE: Append to string
+
+# SPLIT THE "Attack Distribution per Policy (Last 15 Days, Filtered)" table into two
+attack_distribution_pivot_filtered_group_1 = attack_distribution_pivot_filtered[attack_distribution_pivot_filtered.index.isin(policies_group_1_user)]
+attack_distribution_pivot_filtered_group_2 = attack_distribution_pivot_filtered[attack_distribution_pivot_filtered.index.isin(policies_group_2_user)]
+
+# Renaming the titles as per user request
+attack_distribution_html_group_1 = "<h2>Attack Distribution per Policy - Critical Policies</h2>"
+attack_distribution_html_group_1 += '<div class="table-container">'
+attack_distribution_html_group_1 += attack_distribution_pivot_filtered_group_1.to_html(border=0, classes="styled-table")
+attack_distribution_html_group_1 += '</div><br><br>' # CORRECTED LINE: Append to string
+
+attack_distribution_html_group_2 = "<h2>Attack Distribution per Policy - Report Only Policies</h2>"
+attack_distribution_html_group_2 += '<div class="table-container">'
+attack_distribution_html_group_2 += attack_distribution_pivot_filtered_group_2.to_html(border=0, classes="styled-table")
+attack_distribution_html_group_2 += '</div><br><br>' # CORRECTED LINE: Append to string
+
+# --- GENERATE SPECIFIC XOOM-DDOS CHARTS (INCLUDING & EXCLUDING INTRUSIONS) ---
+# NOTE: The actual HTML for these will be constructed later to incorporate side-by-side div
+xoom_ddos_general_chart_js = ""
+
+# Xoom-DDoS (Including All Attacks)
+policy_name_xoom_general = 'Xoom-DDoS'
+xoom_general_df = attacks_last_15_days_df[attacks_last_15_days_df['Policy Name'] == policy_name_xoom_general]
+xoom_general_attack_dist = xoom_general_df['Attack Name'].value_counts()
+
+if not xoom_general_attack_dist.empty:
+    chart_data_js = ',\n'.join([f'["{name}", {count}]' for name, count in xoom_general_attack_dist.items()])
+    safe_policy_name = policy_name_xoom_general.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+    function_name = f"drawPolicyAttackDistributionChart_{safe_policy_name}"
+    div_id = f"policy_attack_distribution_chart_{safe_policy_name}"
+    
+    xoom_ddos_general_chart_js = f'''
+    google.charts.setOnLoadCallback({function_name});
+    function {function_name}() {{
+        var data = google.visualization.arrayToDataTable([
+            ["Attack Name", "Count"],
+            {chart_data_js}
+        ]);
+        var options = {{
+            title: "DDoS Attack Distribution for Policy: {policy_name_xoom_general} (All Attacks)"
+        }};
+        var chart = new google.visualization.PieChart(document.getElementById("{div_id}"));
+        chart.draw(data, options);
+    }}
+    '''
+    # The HTML for this chart will be generated in the main HTML writing section with specific styling
+
+xoom_ddos_exclusion_chart_js = "" # This will now represent 'Including Most Intrusions'
+# Xoom-DDoS (Including most Intrusions - as per user request)
+policy_name_xoom_inclusion_most_intrusions = 'Xoom-DDoS'
+xoom_intrusion_specific_df = attacks_last_15_days_df[
+    (attacks_last_15_days_df['Policy Name'] == policy_name_xoom_inclusion_most_intrusions) &
+    (attacks_last_15_days_df['category'] == 'Intrusions') &
+    (attacks_last_15_days_df['Attack Name'] != 'Memcached-Server-Reflect(Intrusions)')
+]
+
+xoom_non_intrusion_df = attacks_last_15_days_df[
+    (attacks_last_15_days_df['Policy Name'] == policy_name_xoom_inclusion_most_intrusions) &
+    (attacks_last_15_days_df['category'] != 'Intrusions')
+]
+
+xoom_exclusion_df_combined = pd.concat([xoom_intrusion_specific_df, xoom_non_intrusion_df])
+xoom_exclusion_attack_dist = xoom_exclusion_df_combined['Attack Name'].value_counts()
+
+if not xoom_exclusion_attack_dist.empty:
+    chart_data_js_filtered = ',\n'.join([f'["{name}", {count}]' for name, count in xoom_exclusion_attack_dist.items()])
+    safe_policy_name_filtered = policy_name_xoom_inclusion_most_intrusions.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+    function_name_filtered = f"drawAttackDistributionChartExcludingIntrusions_{safe_policy_name_filtered}"
+    div_id_filtered = f"attack_distribution_chart_excluding_intrusions_{safe_policy_name_filtered}"
+    
+    xoom_ddos_exclusion_chart_js = f'''
+    google.charts.setOnLoadCallback({function_name_filtered});
+    function {function_name_filtered}() {{
+        var data = google.visualization.arrayToDataTable([
+            ["Attack Name", "Count"],
+            {chart_data_js_filtered}
+        ]);
+        var options = {{
+            title: "DDoS Attack Distribution for Policy: {policy_name_xoom_inclusion_most_intrusions} (Except Memcached-Server-Reflect)"
+        }};
+        var chart = new google.visualization.PieChart(document.getElementById("{div_id_filtered}"));
+        chart.draw(data, options);
+    }}
+    '''
+    # The HTML for this chart will be generated in the main HTML writing section with specific styling
+
+
+# --- GENERATE SPECIFIC HYPERWALLET CHARTS (Including Most Intrusions & All Attacks) ---
+hyperwallet_general_chart_js = ""
+
+# DOS-PP-HYPERWALLET (Including Most Intrusions)
+policy_name_hyperwallet_inclusion_most_intrusions = 'DOS-PP-HYPERWALLET'
+hyperwallet_intrusion_specific_df = attacks_last_15_days_df[
+    (attacks_last_15_days_df['Policy Name'] == policy_name_hyperwallet_inclusion_most_intrusions) &
+    (attacks_last_15_days_df['category'] == 'Intrusions') &
+    (attacks_last_15_days_df['Attack Name'] != 'Memcached-Server-Reflect(Intrusions)')
+]
+
+hyperwallet_non_intrusion_df = attacks_last_15_days_df[
+    (attacks_last_15_days_df['Policy Name'] == policy_name_hyperwallet_inclusion_most_intrusions) &
+    (attacks_last_15_days_df['category'] != 'Intrusions')
+]
+
+hyperwallet_general_df_combined = pd.concat([hyperwallet_intrusion_specific_df, hyperwallet_non_intrusion_df])
+hyperwallet_general_attack_dist = hyperwallet_general_df_combined['Attack Name'].value_counts()
+
+
+if not hyperwallet_general_attack_dist.empty:
+    chart_data_js = ',\n'.join([f'["{name}", {count}]' for name, count in hyperwallet_general_attack_dist.items()])
+    safe_policy_name = policy_name_hyperwallet_inclusion_most_intrusions.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+    function_name = f"drawPolicyAttackDistributionChart_{safe_policy_name}"
+    div_id = f"policy_attack_distribution_chart_{safe_policy_name}"
+    
+    hyperwallet_general_chart_js = f'''
+    google.charts.setOnLoadCallback({function_name});
+    function {function_name}() {{
+        var data = google.visualization.arrayToDataTable([
+            ["Attack Name", "Count"],
+            {chart_data_js}
+        ]);
+        var options = {{
+            title: "DDoS Attack Distribution for Policy: {policy_name_hyperwallet_inclusion_most_intrusions} (Except Memcached-Server-Reflect)"
+        }};
+        var chart = new google.visualization.PieChart(document.getElementById("{div_id}"));
+        chart.draw(data, options);
+    }}
+    '''
+    # HTML will be generated directly in the file write section with side-by-side styling
+
+hyperwallet_all_attacks_chart_js = ""
+# DOS-PP-HYPERWALLET (All Attacks)
+policy_name_hyperwallet_all_attacks = 'DOS-PP-HYPERWALLET'
+hyperwallet_all_attacks_df = attacks_last_15_days_df[
+    attacks_last_15_days_df['Policy Name'] == policy_name_hyperwallet_all_attacks
+]
+hyperwallet_all_attacks_attack_dist = hyperwallet_all_attacks_df['Attack Name'].value_counts()
+
+if not hyperwallet_all_attacks_attack_dist.empty:
+    chart_data_js_all_attacks = ',\n'.join([f'["{name}", {count}]' for name, count in hyperwallet_all_attacks_attack_dist.items()])
+    safe_policy_name_all_attacks = policy_name_hyperwallet_all_attacks.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+    function_name_all_attacks = f"drawAttackDistributionChartAllAttacks_{safe_policy_name_all_attacks}"
+    div_id_all_attacks = f"attack_distribution_chart_all_attacks_{safe_policy_name_all_attacks}"
+    
+    hyperwallet_all_attacks_chart_js = f'''
+    google.charts.setOnLoadCallback({function_name_all_attacks});
+    function {function_name_all_attacks}() {{
+        var data = google.visualization.arrayToDataTable([
+            ["Attack Name", "Count"],
+            {chart_data_js_all_attacks}
+        ]);
+        var options = {{
+            title: "DDoS Attack Distribution for Policy: {policy_name_hyperwallet_all_attacks} (All Attacks)"
+        }};
+        var chart = new google.visualization.PieChart(document.getElementById("{div_id_all_attacks}"));
+        chart.draw(data, options);
+    }}
+    '''
+    # HTML will be generated directly in the file write section with side-by-side styling
+
+
+# --- GENERATE SPECIFIC PP-DOS-ALL CHARTS (Including Most Intrusions & All Attacks) ---
+pp_dos_all_general_chart_js = ""
+# PP-DoS-ALL (Originally 'All Attacks', now 'Including Most Intrusions')
+policy_name_pp_dos_all_general = 'PP-DoS-ALL'
+pp_dos_all_intrusion_specific_df = attacks_last_15_days_df[
+    (attacks_last_15_days_df['Policy Name'] == policy_name_pp_dos_all_general) &
+    (attacks_last_15_days_df['category'] == 'Intrusions') &
+    (attacks_last_15_days_df['Attack Name'] != 'Memcached-Server-Reflect(Intrusions)')
+]
+
+pp_dos_all_non_intrusion_df = attacks_last_15_days_df[
+    (attacks_last_15_days_df['Policy Name'] == policy_name_pp_dos_all_general) &
+    (attacks_last_15_days_df['category'] != 'Intrusions')
+]
+
+pp_dos_all_general_df_combined = pd.concat([pp_dos_all_intrusion_specific_df, pp_dos_all_non_intrusion_df])
+pp_dos_all_general_attack_dist = pp_dos_all_general_df_combined['Attack Name'].value_counts()
+
+
+if not pp_dos_all_general_attack_dist.empty:
+    chart_data_js = ',\n'.join([f'["{name}", {count}]' for name, count in pp_dos_all_general_attack_dist.items()])
+    safe_policy_name = policy_name_pp_dos_all_general.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+    function_name = f"drawPolicyAttackDistributionChart_{safe_policy_name}"
+    div_id = f"policy_attack_distribution_chart_{safe_policy_name}"
+    
+    pp_dos_all_general_chart_js = f'''
+    google.charts.setOnLoadCallback({function_name});
+    function {function_name}() {{
+        var data = google.visualization.arrayToDataTable([
+            ["Attack Name", "Count"],
+            {chart_data_js}
+        ]);
+        var options = {{
+            title: "DDoS Attack Distribution for Policy: {policy_name_pp_dos_all_general} (Except Memcached-Server-Reflect)"
+        }};
+        var chart = new google.visualization.PieChart(document.getElementById("{div_id}"));
+        chart.draw(data, options);
+    }}
+    '''
+
+pp_dos_all_all_attacks_chart_js = ""
+# PP-DoS-ALL (Now 'All Attacks' - previously 'Excluding Intrusions')
+policy_name_pp_dos_all_all_attacks = 'PP-DoS-ALL'
+pp_dos_all_all_attacks_df = attacks_last_15_days_df[
+    attacks_last_15_days_df['Policy Name'] == policy_name_pp_dos_all_all_attacks
+]
+pp_dos_all_all_attacks_attack_dist = pp_dos_all_all_attacks_df['Attack Name'].value_counts()
+
+if not pp_dos_all_all_attacks_attack_dist.empty:
+    chart_data_js_all_attacks = ',\n'.join([f'["{name}", {count}]' for name, count in pp_dos_all_all_attacks_attack_dist.items()])
+    safe_policy_name_all_attacks = policy_name_pp_dos_all_all_attacks.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+    function_name_all_attacks = f"drawAttackDistributionChartAllAttacks_{safe_policy_name_all_attacks}"
+    div_id_all_attacks = f"attack_distribution_chart_all_attacks_{safe_policy_name_all_attacks}"
+    
+    pp_dos_all_all_attacks_chart_js = f'''
+    google.charts.setOnLoadCallback({function_name_all_attacks});
+    function {function_name_all_attacks}() {{
+        var data = google.visualization.arrayToDataTable([
+            ["Attack Name", "Count"],
+            {chart_data_js_all_attacks}
+        ]);
+        var options = {{
+            title: "DDoS Attack Distribution for Policy: {policy_name_pp_dos_all_all_attacks} (All Attacks)"
+        }};
+        var chart = new google.visualization.PieChart(document.getElementById("{div_id_all_attacks}"));
+        chart.draw(data, options);
+    }}
+    '''
+
+# --- GENERAL POLICY CHARTS (excluding Xoom-DDoS, DOS-PP-HYPERWALLET, and PP-DoS-ALL, and now also DOS-PP-EXT, PP-Fastly-SRC for specific ordering) ---
+general_policy_charts_js = ""
+general_policy_charts_html = ""
+
+policies_with_data = attacks_last_15_days_df['Policy Name'].unique()
+policies_to_exclude_from_general_loop = ['Xoom-DDoS', 'DOS-PP-HYPERWALLET', 'PP-DoS-ALL']
+
+# Define the new order for specific policies in the general section
+ordered_specific_policies = [
+    'DOS-PP-EXT',
+    'DOS-PP-API3T',
+    'DOS-PP-MobileSVCS', 
+    'DOS-PP-BML',
+    'DOS-PP-origin-cloudmonitor',
+    'DOS-PP-API', 
+    'DOS-PP-THOUSAND', 
+    'DOS-PP-UNUSED-SUBNETS',
+    'PP-Fastly-SRC'
+]
+
+# Create a set of policies already handled or to be excluded
+handled_policies_set = set(policies_to_exclude_from_general_loop) | set(ordered_specific_policies)
+
+# Function to generate chart JS and HTML for a given policy
+def generate_policy_chart_html_js(policy_name, df_attacks):
+    chart_js_output = ""
+    chart_html_output = ""
+    policy_df = df_attacks[df_attacks['Policy Name'] == policy_name]
+    attack_dist = policy_df['Attack Name'].value_counts()
+
+    if not attack_dist.empty:
+        chart_data_js = ',\n'.join([f'["{name}", {count}]' for name, count in attack_dist.items()])
+        safe_policy_name = policy_name.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '') 
+        function_name = f"drawPolicyAttackDistributionChart_{safe_policy_name}"
+        div_id = f"policy_attack_distribution_chart_{safe_policy_name}"
+        
+        chart_js_output = f'''
+        google.charts.setOnLoadCallback({function_name});
+        function {function_name}() {{
+            var data = google.visualization.arrayToDataTable([
+                ["Attack Name", "Count"],
+                {chart_data_js}
+            ]);
+            var options = {{
+                title: "DDoS Attack Distribution for Policy: {policy_name} (All Attacks)"
+            }};
+            var chart = new google.visualization.PieChart(document.getElementById("{div_id}"));
+            chart.draw(data, options);
+        }}
+        '''
+        chart_html_output = f'<h2>DDoS Attack Distribution for Policy: {policy_name} (All Attacks)</h2>'
+        chart_html_output += f'<div id="{div_id}" class="chart-container" style="width: 600px; height: 400px;"></div><br><br>'
+    return chart_js_output, chart_html_output
+
+# Generate charts for specifically ordered policies
+for policy in ordered_specific_policies:
+    if policy in policies_with_data:
+        js, html = generate_policy_chart_html_js(policy, attacks_last_15_days_df)
+        general_policy_charts_js += js
+        general_policy_charts_html += html
+
+# Then, iterate through the remaining policies
+for policy in policies_with_data:
+    if policy not in handled_policies_set:
+        js, html = generate_policy_chart_html_js(policy, attacks_last_15_days_df)
+        general_policy_charts_js += js
+        general_policy_charts_html += html
+
+
+# --- SPECIFIC EXCLUSION CHARTS (This section will now be empty as all specific exclusion charts are handled manually) ---
+specific_exclusion_charts_js = ""
+specific_exclusion_charts_html = ""
+
+# This list is now empty as Xoom-DDoS, DOS-PP-HYPERWALLET, and PP-DoS-ALL are handled explicitly
+policies_for_exclusion_charts = [] 
+
+for policy_name in policies_for_exclusion_charts:
+    filtered_policy_df = attacks_last_15_days_df[
+        (attacks_last_15_days_df['Policy Name'] == policy_name) & 
+        (attacks_last_15_days_df['category'] != 'Intrusions')
+    ]
+    attack_dist_filtered = filtered_policy_df['Attack Name'].value_counts()
+
+    if not attack_dist_filtered.empty:
+        chart_data_js_filtered = ',\n'.join([f'["{name}", {count}]' for name, count in attack_dist_filtered.items()])
+        
+        safe_policy_name_filtered = policy_name.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')
+        function_name_filtered = f"drawAttackDistributionChartExcludingIntrusions_{safe_policy_name_filtered}"
+        div_id_filtered = f"attack_distribution_chart_excluding_intrusions_{safe_policy_name_filtered}"
+        
+        specific_exclusion_charts_js += f'''
+        google.charts.setOnLoadCallback({function_name_filtered});
+        function {function_name_filtered}() {{
+            var data = google.visualization.arrayToDataTable([
+                ["Attack Name", "Count"],
+                {chart_data_js_filtered}
+            ]);
+            var options = {{
+                title: "DDoS Attack Distribution for Policy: {policy_name} (Excluding Intrusions)"
+            }};
+            var chart = new google.visualization.PieChart(document.getElementById("{div_id_filtered}"));
+            chart.draw(data, options);
+        }}
+        '''
+        specific_exclusion_charts_html += f'<h2>DDoS Attack Distribution for Policy: {policy_name} (Excluding Intrusions)</h2>'
+        specific_exclusion_charts_html += f'<div id="{div_id_filtered}" class="chart-container" style="width: 600px; height: 400px;"></div><br><br>'
+
+
 # --- Export everything to an HTML file with Google Charts ---
-html_file_path = 'top_10_ddos_report_last_7_days_google_charts_with_bar_graph.html'
+html_file_path = 'bi_weekly_attack_report_rearranged_charts_v13.html' # New file name for the updated version
+
 with open(html_file_path, 'w') as f:
-    # Add CSS styles for the tables with adjustable size and dark blue header
+    # --- HTML Styling ---
+    f.write('<html><head><title>Bi-Weekly Attack Report</title>')
     f.write('<style> ')
-    f.write(''' 
+    f.write('''body {
+        font-family: Arial, sans-serif;
+        margin: 20px;
+        background-color: #f4f4f4;
+        color: #333;
+    }
+    h1, h2 {
+        color: #003366;
+    }
     table {
         width: 100%;
         border-collapse: collapse;
         margin: 20px 0;
         font-family: Arial, sans-serif;
-        table-layout: auto;  /* Allow table to auto-size columns */
+        table-layout: auto;
     }
     th, td {
-        border: 1px solid #0000FF;  /* Blue border */
+        border: 1px solid #0000FF;
         padding: 12px 15px;
         text-align: left;
     }
     th {
-        background-color: #003366;  /* Dark Blue header background */
+        background-color: #003366;
         color: white;
         font-weight: bold;
     }
@@ -92,101 +700,203 @@ with open(html_file_path, 'w') as f:
         margin: 10px;
     }
     .table-container {
-        max-width: 100%;   
-        overflow-x: auto;  
+        max-width: 100%;
+        overflow-x: auto;
+    }
+    .chart-container {
+        margin-bottom: 30px;
+        /* Adjusted for side-by-by layout */
+        box-sizing: border-box; /* Include padding and border in the element's total width and height */
+    }
+    .chart-pair-container {
+        display: flex;
+        flex-wrap: wrap; /* Allow items to wrap to the next line if needed */
+        justify-content: space-around; /* Distribute space around items */
+        margin-bottom: 30px;
+    }
+    /* Specific styling for charts inside chart-pair-container */
+    .chart-pair-container .chart-container {
+        width: 48%; /* Adjust width for two charts side by side with some gap */
+        height: 300px; /* Fixed height for consistency */
+        margin: 1%; /* Margin between charts */
+    }
+    .chart-half-width {
+        width: 48%; /* For charts that should take about half the width */
+        height: 400px; /* Adjust height as needed */
+        box-sizing: border-box;
+        margin: 1%;
     }
     ''')
     f.write('</style>')
-
-    # Write the "Number of Events per Day" table
-    f.write('<h2>Number of Events per Day - Last 7 Days (Excluding Anomalies)</h2>')
-    f.write('<div class="table-container">')
-    f.write(events_per_day.to_html(index=False, border=0, classes="styled-table"))
-    f.write('</div><br><br>')  # Add space between tables
-
-    # --- Google Charts for Bar Graph ---
-    f.write('<h2>Bar Graph: Number of Events per Day</h2>')
     f.write('<script type="text/javascript" src="https://www.gstatic.com/charts/loader.js"></script>')
     f.write('<script type="text/javascript">')
-    f.write('google.charts.load("current", {"packages":["corechart", "bar"]});')
+    f.write('google.charts.load("current", {"packages":["corechart", "bar", "line"]});')
 
+    # --- Existing Chart Functions ---
     f.write('google.charts.setOnLoadCallback(drawEventsChart);')
     f.write('function drawEventsChart() {')
-    f.write('var data = google.visualization.arrayToDataTable([["Date", "Number of Events"],')
-    
+    f.write('var data = google.visualization.arrayToDataTable([["Date", "Number of Attacks"],')
     for row in events_per_day.itertuples():
-        f.write(f'["{row[1].strftime("%Y-%m-%d")}", {row[2]}],')  # Formatting date to YYYY-MM-DD
-    
+        f.write(f'["{row[1].strftime("%Y-%m-%d")}", {row[2]}],')
     f.write(']);')
-    f.write('var options = {title: "Number of Events per Day (Last 7 Days)", chartArea: {width: "60%"}, hAxis: {title: "Date"}, vAxis: {title: "Number of Events"}};')
+    f.write('var options = {title: "Number of Attack Events per Day", chartArea: {width: "80%"}, hAxis: {title: "Date"}, vAxis: {title: "Number of Events"}};')
     f.write('var chart = new google.visualization.BarChart(document.getElementById("events_bar_chart"));')
     f.write('chart.draw(data, options);')
     f.write('}')
 
-    f.write('</script>')
-
-    f.write('<div id="events_bar_chart" style="width: 900px; height: 500px;"></div><br><br>')
-
-    # Write the first table (Top 10 by Max Attack PacketRate (Pps))
-    f.write('<h2>Top 10 by Max Attack Packet Rate(Pps)</h2>')
-    f.write('<div class="table-container">')
-    f.write(top_10_packet_rate_df[['Device Name', 'Policy Name', 'startDate', 'protocol', 'actionType', 'destAddress', 'Attack Name', 'maxAttackPacketRatePps']].to_html(index=False, border=0, classes="styled-table"))
-    f.write('</div><br><br>')  # Add space between tables
-    
-    # Write the second table (Top 10 by Max Attack Rate (Mbps))
-    f.write('<h2>Top 10 by Max Attack Rate (Mbps)</h2>')
-    f.write('<div class="table-container">')
-    f.write(top_10_attack_rate_df[['Device Name', 'Policy Name', 'startDate', 'protocol', 'actionType', 'destAddress', 'Attack Name', 'maxAttackRateMbps']].to_html(index=False, border=0, classes="styled-table"))
-    f.write('</div><br><br>')
-
-    # Embed Google Charts for Pie Charts
-    f.write('<script type="text/javascript">')
-    
-    # Top 5 DDoS Categories by Cumulative Bandwidth
-    f.write('google.charts.setOnLoadCallback(drawCategoryChart);')
-    f.write('function drawCategoryChart() {')
-    f.write('var data = google.visualization.arrayToDataTable([["Category", "maxAttackRateBps"],')
-    for row in google_chart_data:
+    # These two charts will now be side by side
+    f.write('google.charts.setOnLoadCallback(drawPacketCountChart);')
+    f.write('function drawPacketCountChart() {')
+    f.write('var data = google.visualization.arrayToDataTable([["Date", "Total Packet Count"],')
+    for row in packet_count_data:
         f.write(f'["{row[0]}", {row[1]}],')
     f.write(']);')
-    f.write('var options = {title: "Top 5 DDoS Categories by Cumulative Bandwidth (maxAttackRateBps)"};')
-    f.write('var chart = new google.visualization.PieChart(document.getElementById("category_chart"));')
+    f.write('var options = {title: "Total Packet Count Trend", curveType: "function", legend: { position: "bottom" }, hAxis: {title: "Date"}, vAxis: {title: "Total Packet Count", scaleType: "log"}};')
+    f.write('var chart = new google.visualization.LineChart(document.getElementById("packet_count_chart"));')
     f.write('chart.draw(data, options);')
     f.write('}')
 
-    # DDoS Attack Distribution by Attack Category (Excluding Intrusions)
+    f.write('google.charts.setOnLoadCallback(drawPacketBandwidthChart);')
+    f.write('function drawPacketBandwidthChart() {')
+    f.write('var data = google.visualization.arrayToDataTable([["Date", "Total Packet Bandwidth"],')
+    for row in packet_bandwidth_data:
+        f.write(f'["{row[0]}", {row[1]}],')
+    f.write(']);')
+    f.write('var options = {title: "Total Packet Bandwidth Trend", curveType: "function", legend: { position: "bottom" }, hAxis: {title: "Date"}, vAxis: {title: "Bandwidth (Mbps)", scaleType: "log"}};')
+    f.write('var chart = new google.visualization.LineChart(document.getElementById("packet_bandwidth_chart"));')
+    f.write('chart.draw(data, options);')
+    f.write('}')
+    
+    # These two charts will now be side by side
     f.write('google.charts.setOnLoadCallback(drawAttackDistributionChart);')
     f.write('function drawAttackDistributionChart() {')
     f.write('var data = google.visualization.arrayToDataTable([["Category", "Count"],')
-    for row in attack_distribution_data:
-        f.write(f'["{row[0]}", {row[1]}],')
+    for category, count in attack_distribution_data:
+        f.write(f'["{category}", {count}],')
     f.write(']);')
-    f.write('var options = {title: "DDoS Attack Distribution by Attack Category (Excluding Intrusions)"};')
+    f.write('var options = {title: "DDoS Attack Distribution"};')
     f.write('var chart = new google.visualization.PieChart(document.getElementById("attack_distribution_chart"));')
     f.write('chart.draw(data, options);')
     f.write('}')
-    
-    # Top 5 Devices by PPS
-    f.write('google.charts.setOnLoadCallback(drawDeviceChart);')
-    f.write('function drawDeviceChart() {')
-    f.write('var data = google.visualization.arrayToDataTable([["Device", "maxAttackPacketRatePps"],')
-    for row in device_bandwidth_data:
-        f.write(f'["{row[0]}", {row[1]}],')
+
+    f.write('google.charts.setOnLoadCallback(drawDeviceBandwidthChart);')
+    f.write('function drawDeviceBandwidthChart() {')
+    f.write('var data = google.visualization.arrayToDataTable([["Device Name", "maxAttackPacketRatePps"],')
+    for device, row in device_bandwidth.iterrows():
+        f.write(f'["{device}", {row["maxAttackPacketRatePps"]}],')
     f.write(']);')
-    f.write('var options = {title: "Top 5 Devices by PPS (maxAttackPacketRatePps)"};')
-    f.write('var chart = new google.visualization.PieChart(document.getElementById("device_chart"));')
+    f.write('var options = {title: "Top 5 Devices by Attack Packet Rate (Pps)"};')
+    f.write('var chart = new google.visualization.PieChart(document.getElementById("device_bandwidth_chart"));')
     f.write('chart.draw(data, options);')
     f.write('}')
+
+    # Add dynamically generated policy charts JS
+    f.write(general_policy_charts_js)
+    f.write(xoom_ddos_general_chart_js)
+    f.write(xoom_ddos_exclusion_chart_js)
+    f.write(hyperwallet_general_chart_js) # Hyperwallet "Including Most Intrusions"
+    f.write(hyperwallet_all_attacks_chart_js) # Hyperwallet "All Attacks"
+    f.write(pp_dos_all_general_chart_js) # PP-DoS-ALL "Including Most Intrusions"
+    f.write(pp_dos_all_all_attacks_chart_js) # PP-DoS-ALL "All Attacks"
+    f.write(specific_exclusion_charts_js) # This will be empty now
+    
+
     f.write('</script>')
+    f.write('</head><body>')
 
-    # Placeholder divs for the charts
-    f.write('<h2>Top 5 DDoS Categories by Cumulative Bandwidth (Excluding Anomalies)</h2>')
-    f.write('<div id="category_chart" style="width: 900px; height: 500px;"></div><br><br>')
+    # --- HTML Body ---
+    f.write(summary_html_content)
+    f.write('<br><br>')
 
-    f.write('<h2>DDoS Attack Distribution by Attack Category (Excluding Intrusions)</h2>')
-    f.write('<div id="attack_distribution_chart" style="width: 900px; height: 500px;"></div><br><br>')
+    f.write('<h1>Attack Report (Last 15 Days)</h1>')
+    
+    # Bar Graph: Number of Attack Events per Day - Last 15 Days
+    f.write('<h2>Bar Graph: Number of Attack Events per Day</h2>')
+    f.write('<div id="events_bar_chart" class="chart-container" style="width: 900px; height: 500px;"></div><br><br>')
 
-    f.write('<h2>Top 5 Devices by PPS (Excluding Anomalies)</h2>')
-    f.write('<div id="device_chart" style="width: 900px; height: 500px;"></div><br><br>')
+    # Total Packet Count Trend and Total Packet Bandwidth Trend side-by-side
+    f.write('<h2>Trend Analysis (Attacks)</h2>')
+    f.write('<div class="chart-pair-container">')
+    f.write('<div id="packet_count_chart" class="chart-half-width"></div>')
+    f.write('<div id="packet_bandwidth_chart" class="chart-half-width"></div>')
+    f.write('</div><br>')
+    
+    # --- Side-by-side charts for Attack Distribution and Top Devices ---
+    f.write('<h2>Overall Attack and Device Distribution</h2>')
+    f.write('<div class="chart-pair-container">')
+    f.write('<div id="attack_distribution_chart" class="chart-container"></div>')
+    f.write('<div id="device_bandwidth_chart" class="chart-container"></div>')
+    f.write('</div><br>') # Close chart-pair-container
 
-    print(f"HTML file '{html_file_path}' has been generated with both tables, pie charts, and a bar graph for events per day.")
+    # Critical Policies Events and Report Only and Non-Critical Policies Events here (after device_bandwidth_chart)
+    f.write(f'<h2>{critical_app_title}</h2>')
+    f.write('<div class="table-container">')
+    critical_app_table_formatted = critical_app_table.copy()
+    critical_app_table_formatted['Total Events'] = critical_app_table_formatted['Total Events'].apply(lambda x: f"{x:,.0f}")
+    critical_app_table_formatted['Cumulative Packet Count'] = critical_app_table_formatted['Cumulative Packet Count'].apply(lambda x: f"{x:,.0f}")
+    critical_app_table_formatted['Cumulative Bandwidth (Mbps)'] = critical_app_table_formatted['Cumulative Bandwidth (Mbps)'].apply(lambda x: f"{x:,.2f}")
+    f.write(critical_app_table_formatted[['Policy Name', 'Total Events', 'Cumulative Packet Count', 'Cumulative Bandwidth (Mbps)']].to_html(index=False, border=0, classes="styled-table"))
+    f.write('</div><br><br>')
+
+    f.write(f'<h2>{report_only_app_title}</h2>')
+    f.write('<div class="table-container">')
+    report_only_app_table_formatted = report_only_app_table.copy()
+    report_only_app_table_formatted['Total Events'] = report_only_app_table_formatted['Total Events'].apply(lambda x: f"{x:,.0f}")
+    report_only_app_table_formatted['Cumulative Packet Count'] = report_only_app_table_formatted['Cumulative Packet Count'].apply(lambda x: f"{x:,.0f}")
+    report_only_app_table_formatted['Cumulative Bandwidth (Mbps)'] = report_only_app_table_formatted['Cumulative Bandwidth (Mbps)'].apply(lambda x: f"{x:,.2f}")
+    f.write(report_only_app_table_formatted[['Policy Name', 'Total Events', 'Cumulative Packet Count', 'Cumulative Bandwidth (Mbps)']].to_html(index=False, border=0, classes="styled-table"))
+    f.write('</div><br><br>')
+    
+    f.write(policy_attack_category_pivot_html_group_1)
+    f.write(policy_attack_category_pivot_html_group_2)
+    
+    f.write(top_source_ips_html)
+    f.write(attack_distribution_html_group_1)
+    f.write(attack_distribution_html_group_2)
+    
+    # --- Modified section for Xoom-DDoS charts (side-by-side and moved up) ---
+    f.write('<h2>Xoom-DDoS Attack Distributions</h2>')
+    f.write('<div class="chart-pair-container">')
+    
+    # Re-generating Xoom-DDoS HTML parts with side-by-side specific styling
+     # Xoom-DDoS (Including Most Intrusions)
+    policy_name_xoom_inclusion_most_intrusions_div_id = f"attack_distribution_chart_excluding_intrusions_{policy_name_xoom_inclusion_most_intrusions.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')}"
+    f.write(f'<div id="{policy_name_xoom_inclusion_most_intrusions_div_id}" class="chart-container" style="width: 48%; height: 300px;"></div>')
+
+    # Xoom-DDoS (All Attacks)
+    policy_name_xoom_general_div_id = f"policy_attack_distribution_chart_{policy_name_xoom_general.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')}"
+    f.write(f'<div id="{policy_name_xoom_general_div_id}" class="chart-container" style="width: 48%; height: 300px;"></div>')
+    f.write('</div><br>') # Close chart-pair-container
+
+    # --- Modified section for Hyperwallet charts (side-by-side, moved here) ---
+    f.write('<h2>DOS-PP-HYPERWALLET Attack Distributions</h2>')
+    f.write('<div class="chart-pair-container">')
+
+    # DOS-PP-HYPERWALLET (Including Most Intrusions)
+    policy_name_hyperwallet_inclusion_most_intrusions_div_id = f"policy_attack_distribution_chart_{policy_name_hyperwallet_inclusion_most_intrusions.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')}"
+    f.write(f'<div id="{policy_name_hyperwallet_inclusion_most_intrusions_div_id}" class="chart-container" style="width: 48%; height: 300px;"></div>')
+
+    # DOS-PP-HYPERWALLET (All Attacks)
+    policy_name_hyperwallet_all_attacks_div_id = f"attack_distribution_chart_all_attacks_{policy_name_hyperwallet_all_attacks.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')}"
+    f.write(f'<div id="{policy_name_hyperwallet_all_attacks_div_id}" class="chart-container" style="width: 48%; height: 300px;"></div>')
+    f.write('</div><br>') # Close chart-pair-container
+    
+    # --- New section for PP-DoS-ALL charts (side-by-side, moved here) ---
+    f.write('<h2>PP-DoS-ALL Attack Distributions</h2>')
+    f.write('<div class="chart-pair-container">')
+
+    # PP-DoS-ALL (Including Most Intrusions)
+    policy_name_pp_dos_all_general_div_id = f"policy_attack_distribution_chart_{policy_name_pp_dos_all_general.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')}"
+    f.write(f'<div id="{policy_name_pp_dos_all_general_div_id}" class="chart-container" style="width: 48%; height: 300px;"></div>')
+
+    # PP-DoS-ALL (All Attacks)
+    policy_name_pp_dos_all_all_attacks_div_id = f"attack_distribution_chart_all_attacks_{policy_name_pp_dos_all_all_attacks.replace('-', '_').replace(' ', '_').replace('.', '_').replace('(', '').replace(')', '')}"
+    f.write(f'<div id="{policy_name_pp_dos_all_all_attacks_div_id}" class="chart-container" style="width: 48%; height: 300px;"></div>')
+    f.write('</div><br>') # Close chart-pair-container
+
+    # Add dynamically generated general policy charts HTML (will contain DOS-PP-BML, and now ordered DOS-PP-EXT, PP-Fastly-SRC)
+    f.write(general_policy_charts_html)
+
+    f.write('</body></html>')
+
+print(f"HTML report generated successfully at {html_file_path}")
